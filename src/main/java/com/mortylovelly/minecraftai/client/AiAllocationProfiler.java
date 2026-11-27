@@ -46,9 +46,9 @@ public final class AiAllocationProfiler {
 
     private static volatile RecordingStream recordingStream;
     private static volatile boolean initialized;
-    private static volatile long totalSampleBytes;
-    private static volatile long totalTlabCapacityBytes;
-    private static volatile long totalOutsideTlabBytes;
+    private static final LongAdder TOTAL_SAMPLE_BYTES = new LongAdder();
+    private static final LongAdder TOTAL_TLAB_CAPACITY_BYTES = new LongAdder();
+    private static final LongAdder TOTAL_OUTSIDE_TLAB_BYTES = new LongAdder();
     private static final LongAdder SAMPLE_EVENTS = new LongAdder();
     private static final LongAdder TLAB_REFILL_EVENTS = new LongAdder();
     private static final LongAdder OUTSIDE_TLAB_EVENTS = new LongAdder();
@@ -180,7 +180,7 @@ public final class AiAllocationProfiler {
             String className = className(event);
             String owner = resolveOwner(event.getStackTrace());
             INTERVAL_STATS.computeIfAbsent(owner, ignored -> new ModStats()).addSample(weight, className);
-            totalSampleBytes += weight;
+            TOTAL_SAMPLE_BYTES.add(weight);
         } catch (Throwable error) {
             ALLOCATION_PARSE_FAILURES.increment();
             lastAllocationParseFailure = error.getClass().getSimpleName() + ": " + safe(error.getMessage());
@@ -195,7 +195,7 @@ public final class AiAllocationProfiler {
             String className = className(event);
             String owner = resolveOwner(event.getStackTrace());
             INTERVAL_STATS.computeIfAbsent(owner, ignored -> new ModStats()).addTlab(allocationSize, tlabSize, className);
-            totalTlabCapacityBytes += tlabSize;
+            TOTAL_TLAB_CAPACITY_BYTES.add(tlabSize);
         } catch (Throwable error) {
             ALLOCATION_PARSE_FAILURES.increment();
             lastAllocationParseFailure = error.getClass().getSimpleName() + ": " + safe(error.getMessage());
@@ -209,7 +209,7 @@ public final class AiAllocationProfiler {
             String className = className(event);
             String owner = resolveOwner(event.getStackTrace());
             INTERVAL_STATS.computeIfAbsent(owner, ignored -> new ModStats()).addOutside(allocationSize, className);
-            totalOutsideTlabBytes += allocationSize;
+            TOTAL_OUTSIDE_TLAB_BYTES.add(allocationSize);
         } catch (Throwable error) {
             ALLOCATION_PARSE_FAILURES.increment();
             lastAllocationParseFailure = error.getClass().getSimpleName() + ": " + safe(error.getMessage());
@@ -326,20 +326,34 @@ public final class AiAllocationProfiler {
             if (!snapshot.topClasses().isEmpty()) top.append(" classes=[").append(String.join(", ", snapshot.topClasses())).append(']');
         }
 
+        long sampleEventCount=SAMPLE_EVENTS.sumThenReset();
+        long tlabEventCount=TLAB_REFILL_EVENTS.sumThenReset();
+        long outsideEventCount=OUTSIDE_TLAB_EVENTS.sumThenReset();
+        long parseFailureCount=ALLOCATION_PARSE_FAILURES.sumThenReset();
+        long sampleBytes=TOTAL_SAMPLE_BYTES.sumThenReset();
+        long tlabCapacityBytes=TOTAL_TLAB_CAPACITY_BYTES.sumThenReset();
+        long outsideBytes=TOTAL_OUTSIDE_TLAB_BYTES.sumThenReset();
+        long oldObjectEventCount=OLD_OBJECT_EVENTS.sumThenReset();
+        long oldObjectParseFailureCount=OLD_OBJECT_PARSE_FAILURES.sumThenReset();
+        String allocationFailure=lastAllocationParseFailure;
+        String oldObjectFailure=lastOldObjectParseFailure;
+        lastAllocationParseFailure="";
+        lastOldObjectParseFailure="";
+
         AiLogClient.addCustomLocal("INFO", "JFR-ALLOC",
                 "window=" + REPORT_INTERVAL_SECONDS + "s"
-                        + " sampleEvents=" + SAMPLE_EVENTS.sum()
-                        + " tlabRefillEvents=" + TLAB_REFILL_EVENTS.sum()
-                        + " outsideTLABEvents=" + OUTSIDE_TLAB_EVENTS.sum()
-                        + " parseFailures=" + ALLOCATION_PARSE_FAILURES.sum()
-                        + (lastAllocationParseFailure.isEmpty() ? "" : " lastParseFailure={" + lastAllocationParseFailure + "}")
-                        + " totalSample≈" + formatBytes(totalSampleBytes)
-                        + " totalTlabCapacity≈" + formatBytes(totalTlabCapacityBytes)
-                        + " totalOutsideTLAB=" + formatBytes(totalOutsideTlabBytes)
+                        + " sampleEvents=" + sampleEventCount
+                        + " tlabRefillEvents=" + tlabEventCount
+                        + " outsideTLABEvents=" + outsideEventCount
+                        + " parseFailures=" + parseFailureCount
+                        + (allocationFailure.isEmpty() ? "" : " lastParseFailure={" + allocationFailure + "}")
+                        + " sampleWeighted≈" + formatBytes(sampleBytes)
+                        + " tlabCapacity≈" + formatBytes(tlabCapacityBytes)
+                        + " outsideTLAB=" + formatBytes(outsideBytes)
                         + " topMods={" + (top.isEmpty() ? "no allocation events mapped" : top) + "}"
-                        + " oldObjectEvents=" + OLD_OBJECT_EVENTS.sum()
-                        + " oldObjectParseFailures=" + OLD_OBJECT_PARSE_FAILURES.sum()
-                        + (lastOldObjectParseFailure.isEmpty() ? "" : " lastOldObjectFailure={" + lastOldObjectParseFailure + "}")
+                        + " oldObjectEvents=" + oldObjectEventCount
+                        + " oldObjectParseFailures=" + oldObjectParseFailureCount
+                        + (oldObjectFailure.isEmpty() ? "" : " lastOldObjectFailure={" + oldObjectFailure + "}")
                         + ". Sample weights and TLAB capacity are pressure estimates, not retained heap size.");
 
         String candidate;
@@ -347,7 +361,7 @@ public final class AiAllocationProfiler {
             AiLogClient.addCustomLocal("INFO", "JFR-RETAINED", candidate
                     + ". Old-object sample is a lead, not proof of a leak.");
         }
-        if (SAMPLE_EVENTS.sum() == 0L && TLAB_REFILL_EVENTS.sum() == 0L && OUTSIDE_TLAB_EVENTS.sum() == 0L) {
+        if (sampleEventCount == 0L && tlabEventCount == 0L && outsideEventCount == 0L) {
             AiLogClient.addCustomLocal("WARN", "MEMORY-PROFILER",
                     "No JFR allocation events have arrived. Check the JFR event capability log and runtime support.");
         }

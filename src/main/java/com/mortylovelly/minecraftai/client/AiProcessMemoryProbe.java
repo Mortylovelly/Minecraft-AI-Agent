@@ -103,8 +103,10 @@ public final class AiProcessMemoryProbe {
         } catch (Exception ignored) {
             return Snapshot.unavailable("proc-status-unavailable");
         }
+        long memAvailable = readMemInfoKilobytes("MemAvailable:");
+        long cached = readMemInfoKilobytes("Cached:");
         return new Snapshot(rss, anon, -1L, virtual,
-                -1L, -1L, -1L, -1L, -1L, -1L, "proc-self-status;swap=" + swap);
+                -1L, -1L, cached, memAvailable, -1L, -1L, "proc-self-status;swap=" + swap);
     }
 
     private static Snapshot readPortable() {
@@ -131,6 +133,17 @@ public final class AiProcessMemoryProbe {
     private static long parseKilobytes(String line) {
         String digits = line.replaceAll("[^0-9]", "");
         return digits.isEmpty() ? -1L : Long.parseLong(digits) * 1024L;
+    }
+
+    private static long readMemInfoKilobytes(String key) {
+        try {
+            for (String line : Files.readAllLines(Path.of("/proc/meminfo"), StandardCharsets.US_ASCII)) {
+                if (line.startsWith(key)) return parseKilobytes(line);
+            }
+        } catch (Exception ignored) {
+            // Keep the system counter unavailable rather than substituting a misleading value.
+        }
+        return -1L;
     }
 
     private static long parseLong(String value) {

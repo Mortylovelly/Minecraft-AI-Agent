@@ -31,6 +31,8 @@ public final class AiMemoryTelemetry {
     private static AiProcessMemoryProbe.Snapshot processMemory = AiProcessMemoryProbe.Snapshot.unavailable("not-sampled");
     private static AiNativeMemoryProbe.Snapshot nativeMemory = AiNativeMemoryProbe.Snapshot.notChecked();
     private static boolean nmtStatusLogged;
+    private static boolean heapPressureWarning;
+    private static boolean systemPressureWarning;
     private static long lastFailureLogNanos;
     private static long previousHeapUsed = -1L;
     private static long previousOldGenUsed = -1L;
@@ -119,12 +121,14 @@ public final class AiMemoryTelemetry {
             reportNativeMemoryStatus();
         }
 
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
         long systemAvailable = processMemory.systemAvailableBytes() >= 0L
-                ? processMemory.systemAvailableBytes() : systemFreePages;
+                ? processMemory.systemAvailableBytes() : (windows ? -1L : systemFreePages);
         long systemUsed = systemTotal >= 0L && systemAvailable >= 0L
                 ? Math.max(0L, systemTotal - systemAvailable) : -1L;
         String systemMemorySource = processMemory.systemAvailableBytes() >= 0L
-                ? "windows-AvailableBytes" : "os-mxbean-free-pages-fallback";
+                ? processMemory.source() + "-AvailableBytes"
+                : (windows ? "unavailable-windows-AvailableBytes-counter" : "os-mxbean-free-pages-fallback");
         double heapPercent = heapMax > 0L ? heapUsed * 100.0 / heapMax : -1.0;
         double systemPercent = systemTotal > 0L && systemUsed >= 0L
                 ? systemUsed * 100.0 / systemTotal : -1.0;
@@ -256,13 +260,19 @@ public final class AiMemoryTelemetry {
     }
 
     private static void checkPressure(double heapPercent, double systemPercent) {
-        if (heapPercent >= 90.0) {
+        if (heapPercent >= 90.0 && !heapPressureWarning) {
+            heapPressureWarning = true;
             AiLogClient.addCustomLocal("WARN", "MEMORY-PRESSURE",
                     "JVM heap reached " + formatPercent(heapPercent) + " of its maximum.");
+        } else if (heapPercent >= 0.0 && heapPercent < 85.0) {
+            heapPressureWarning = false;
         }
-        if (systemPercent >= 90.0) {
+        if (systemPercent >= 90.0 && !systemPressureWarning) {
+            systemPressureWarning = true;
             AiLogClient.addCustomLocal("WARN", "MEMORY-PRESSURE",
-                    "Windows in-use system RAM reached " + formatPercent(systemPercent) + ".");
+                    "System in-use RAM reached " + formatPercent(systemPercent) + ".");
+        } else if (systemPercent >= 0.0 && systemPercent < 85.0) {
+            systemPressureWarning = false;
         }
     }
 
