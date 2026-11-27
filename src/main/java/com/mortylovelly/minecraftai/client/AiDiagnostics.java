@@ -31,8 +31,6 @@ public final class AiDiagnostics {
     private static boolean initialized;
     private static volatile float cpuLoad=-1.0F;
     private static volatile float gpuLoad=-1.0F;
-    private static volatile long usedMemory;
-    private static volatile long totalMemory;
     private static long sessionStartedNanos;
     private static long lastFrameNanos;
     private static long fpsWindowStartedNanos;
@@ -56,7 +54,6 @@ public final class AiDiagnostics {
         if(initialized)return;
         initialized=true;
         resetSession();
-        // Keep telemetry sampling available to the AI agent even when the HUD switch is off.
         SYSTEM_MONITOR.scheduleWithFixedDelay(AiDiagnostics::refreshSystemMetrics,1,2,TimeUnit.SECONDS);
     }
 
@@ -111,7 +108,7 @@ public final class AiDiagnostics {
             appendTps(serverTps);
             appendGpu(gpuLoad);
             appendCpu(cpuLoad);
-            appendRam(ramLoad());
+            appendRam(systemRamLoad());
             historySampleNanos=now;
         }
     }
@@ -147,9 +144,13 @@ public final class AiDiagnostics {
         ramHistoryNext=(ramHistoryNext+1)%HISTORY_SIZE;
         ramHistoryCount=Math.min(HISTORY_SIZE,ramHistoryCount+1);
     }
-    private static float ramLoad(){
-        return totalMemory>0L?Math.min(100.0F,usedMemory*100.0F/totalMemory):-1.0F;
+
+    private static float systemRamLoad(){
+        AiMemoryTelemetry.MemorySnapshot memory=AiMemoryTelemetry.snapshot();
+        return memory.systemTotalBytes()>0L&&memory.systemUsedBytes()>=0L
+                ? Math.min(100.0F,memory.systemUsedBytes()*100.0F/memory.systemTotalBytes()) : -1.0F;
     }
+
     private static float validOrMissing(float value){
         return Float.isFinite(value)&&value>=0.0F?value:-1.0F;
     }
@@ -177,8 +178,17 @@ public final class AiDiagnostics {
         int average=averageFps(now);
         int width=client==null?0:client.getWindow().getFramebufferWidth();
         int height=client==null?0:client.getWindow().getFramebufferHeight();
+        AiMemoryTelemetry.MemorySnapshot memory=AiMemoryTelemetry.snapshot();
         return new Snapshot(currentFps,average,maxFps,lastPingMs,serverTps,serverTickMs,
-                gpuLoad,cpuLoad,usedMemory,totalMemory,width,height,
+                gpuLoad,cpuLoad,memory.systemUsedBytes(),memory.systemTotalBytes(),
+                memory.processWorkingSetBytes(),memory.processPrivateWorkingSetBytes(),
+                memory.processPrivateBytes(),memory.processVirtualBytes(),memory.heapUsedBytes(),
+                memory.heapMaxBytes(),memory.nonHeapUsedBytes(),memory.directBufferBytes(),
+                memory.mappedBufferBytes(),memory.systemCommittedBytes(),memory.systemCommitLimitBytes(),
+                memory.systemCacheBytes(),memory.systemAvailableBytes(),memory.systemPagedPoolBytes(),
+                memory.systemNonPagedPoolBytes(),memory.nativeMemoryStatus(),memory.nativeMemoryReserved(),
+                memory.nativeMemoryCommitted(),memory.nativeMemoryTopCategories(),
+                width,height,
                 ordered(FPS_HISTORY,fpsHistoryCount,fpsHistoryNext,0.0F),
                 ordered(TPS_HISTORY,tpsHistoryCount,tpsHistoryNext,-1.0F),
                 ordered(GPU_HISTORY,gpuHistoryCount,gpuHistoryNext,-1.0F),
@@ -201,11 +211,9 @@ public final class AiDiagnostics {
             if(base instanceof OperatingSystemMXBean os){
                 double load=os.getCpuLoad();
                 if(load>=0.0)cpuLoad=(float)Math.min(100.0,load*100.0);
-                long total=os.getTotalMemorySize(),free=os.getFreeMemorySize();
-                if(total>0L&&free>=0L){totalMemory=total;usedMemory=Math.max(0L,total-free);}
             }
         }catch(Throwable ignored){
-            // Unsupported operating-system metrics remain unavailable.
+            // Unsupported operating-system CPU metrics remain unavailable.
         }
         try{gpuLoad=queryNvidiaGpu();}catch(Throwable ignored){gpuLoad=-1.0F;}
     }
@@ -236,7 +244,15 @@ public final class AiDiagnostics {
 
     public record Snapshot(int currentFps,int averageFps,int maxFps,int pingMs,
                            float serverTps,float serverTickMs,float gpuLoad,float cpuLoad,
-                           long usedMemory,long totalMemory,int resolutionWidth,int resolutionHeight,
+                           long systemUsedMemory,long systemTotalMemory,
+                           long processWorkingSet,long processPrivateWorkingSet,long processPrivateBytes,
+                           long processVirtualBytes,long heapUsed,long heapMax,long nonHeapUsed,
+                           long directBufferBytes,long mappedBufferBytes,long systemCommittedBytes,
+                           long systemCommitLimitBytes,long systemCacheBytes,long systemAvailableBytes,
+                           long systemPagedPoolBytes,long systemNonPagedPoolBytes,
+                           String nativeMemoryStatus,String nativeMemoryReserved,
+                           String nativeMemoryCommitted,String nativeMemoryTopCategories,
+                           int resolutionWidth,int resolutionHeight,
                            float[] fpsHistory,float[] tpsHistory,float[] gpuHistory,float[] cpuHistory,
                            float[] ramHistory){}
 }

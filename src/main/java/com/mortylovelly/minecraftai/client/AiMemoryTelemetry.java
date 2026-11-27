@@ -2,29 +2,22 @@ package com.mortylovelly.minecraftai.client;
 
 import com.sun.management.OperatingSystemMXBean;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.lang.management.BufferPoolMXBean;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryUsage;
 import java.lang.management.ThreadMXBean;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class AiMemoryTelemetry {
     private static final long SAMPLE_INTERVAL_SECONDS = 3L;
-    private static final long PROCESS_MEMORY_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(15L);
-    private static final Pattern WINDOWS_MEMORY_FIELD = Pattern.compile(",\"([^\"]+)\"\\s*$");
+    private static final long PROCESS_MEMORY_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(10L);
+    private static final long NATIVE_MEMORY_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(60L);
 
     private static final ScheduledExecutorService MONITOR = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "Minecraft AI Agent memory telemetry");
@@ -33,29 +26,34 @@ public final class AiMemoryTelemetry {
     });
 
     private static boolean initialized;
-    private static volatile long processWorkingSet = -1L;
-    private static volatile String processMemorySource = "unavailable";
     private static long lastProcessMemoryRefreshNanos;
-    private static boolean heapPressureWarning;
-    private static boolean systemPressureWarning;
+    private static long lastNativeMemoryRefreshNanos;
+    private static AiProcessMemoryProbe.Snapshot processMemory = AiProcessMemoryProbe.Snapshot.unavailable("not-sampled");
+    private static AiNativeMemoryProbe.Snapshot nativeMemory = AiNativeMemoryProbe.Snapshot.notChecked();
+    private static boolean nmtStatusLogged;
     private static long lastFailureLogNanos;
     private static long previousHeapUsed = -1L;
     private static long previousOldGenUsed = -1L;
     private static long previousGcCount = -1L;
     private static long previousGcMillis = -1L;
+    private static volatile MemorySnapshot latestSnapshot = MemorySnapshot.empty();
 
     private AiMemoryTelemetry() {}
 
-    /** Starts once per game process; collection is independent of which log source is displayed. */
     public static synchronized void initialize() {
         if (initialized) return;
         initialized = true;
         AiLogClient.addCustomLocal("INFO", "MEMORY-MONITOR",
-                "Started; interval=" + SAMPLE_INTERVAL_SECONDS
-                        + "s; captures heap/Old Gen deltas, non-heap, direct/mapped buffers, memory pools, GC, threads, process and system RAM.");
+                "Started; interval=3s; records heap/GC, process Working Set + Private Working Set + Private Bytes, "
+                        + "Windows system Available/Committed/cache/pools, buffers and optional NMT.");
+        AiLogClient.addCustomLocal("INFO", "JVM-MEMORY-ARGS", safeMemoryArguments());
         AiAllocationProfiler.initialize();
-        MONITOR.scheduleWithFixedDelay(AiMemoryTelemetry::sampleSafely,
-                2L, SAMPLE_INTERVAL_SECONDS, TimeUnit.SECONDS);
+        MONITOR.scheduleWithFixedDelay(AiMemoryTelemetry::sampleSafely, 2L,
+                SAMPLE_INTERVAL_SECONDS, TimeUnit.SECONDS);
+    }
+
+    public static MemorySnapshot snapshot() {
+        return latestSnapshot;
     }
 
     private static void sampleSafely() {
@@ -87,8 +85,8 @@ public final class AiMemoryTelemetry {
         for (BufferPoolMXBean pool : ManagementFactory.getPlatformMXBeans(BufferPoolMXBean.class)) {
             String name = pool.getName().toLowerCase(Locale.ROOT);
             if (name.contains("direct")) {
-                directUsed = pool.getMemoryUsed();
-                directCapacity = pool.getTotalCapacity();
+                directUsed = Math.max(0L, pool.getMemoryUsed());
+                directCapacity = Math.max(0L, pool.getTotalCapacity());
                 directCount = pool.getCount();
             } else if (name.contains("mapped")) {
                 mappedUsed += Math.max(0L, pool.getMemoryUsed());
@@ -97,21 +95,41 @@ public final class AiMemoryTelemetry {
             }
         }
 
-        long systemTotal = -1L, systemFree = -1L, processVirtualCommitted = -1L;
+        long systemTotal = -1L, systemFreePages = -1L, processVirtualCommitted = -1L;
         double systemCpu = -1.0, processCpu = -1.0;
         java.lang.management.OperatingSystemMXBean base = ManagementFactory.getOperatingSystemMXBean();
         if (base instanceof OperatingSystemMXBean os) {
             systemTotal = os.getTotalMemorySize();
-            systemFree = os.getFreeMemorySize();
+            systemFreePages = os.getFreeMemorySize();
             processVirtualCommitted = os.getCommittedVirtualMemorySize();
             systemCpu = os.getCpuLoad();
             processCpu = os.getProcessCpuLoad();
         }
-        long systemUsed = systemTotal >= 0L && systemFree >= 0L
-                ? Math.max(0L, systemTotal - systemFree) : -1L;
 
-        refreshProcessWorkingSet();
-        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+        long now = System.nanoTime();
+        if (lastProcessMemoryRefreshNanos == 0L
+                || now - lastProcessMemoryRefreshNanos >= PROCESS_MEMORY_REFRESH_NANOS) {
+            lastProcessMemoryRefreshNanos = now;
+            processMemory = AiProcessMemoryProbe.read();
+        }
+        if (lastNativeMemoryRefreshNanos == 0L
+                || now - lastNativeMemoryRefreshNanos >= NATIVE_MEMORY_REFRESH_NANOS) {
+            lastNativeMemoryRefreshNanos = now;
+            nativeMemory = AiNativeMemoryProbe.read();
+            reportNativeMemoryStatus();
+        }
+
+        long systemAvailable = processMemory.systemAvailableBytes() >= 0L
+                ? processMemory.systemAvailableBytes() : systemFreePages;
+        long systemUsed = systemTotal >= 0L && systemAvailable >= 0L
+                ? Math.max(0L, systemTotal - systemAvailable) : -1L;
+        String systemMemorySource = processMemory.systemAvailableBytes() >= 0L
+                ? "windows-AvailableBytes" : "os-mxbean-free-pages-fallback";
+        double heapPercent = heapMax > 0L ? heapUsed * 100.0 / heapMax : -1.0;
+        double systemPercent = systemTotal > 0L && systemUsed >= 0L
+                ? systemUsed * 100.0 / systemTotal : -1.0;
+        checkPressure(heapPercent, systemPercent);
+
         long gcCount = 0L, gcMillis = 0L;
         StringBuilder gc = new StringBuilder();
         for (GarbageCollectorMXBean collector : ManagementFactory.getGarbageCollectorMXBeans()) {
@@ -123,9 +141,7 @@ public final class AiMemoryTelemetry {
             gc.append(safeName(collector.getName())).append(':').append(count).append('/').append(time).append("ms");
         }
 
-        long oldGenUsed = -1L;
-        long oldGenCommitted = -1L;
-        long oldGenMax = -1L;
+        long oldGenUsed = -1L, oldGenCommitted = -1L, oldGenMax = -1L;
         StringBuilder pools = new StringBuilder();
         for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
             MemoryUsage usage = pool.getUsage();
@@ -142,20 +158,27 @@ public final class AiMemoryTelemetry {
                     .append(formatLimit(usage.getMax()));
         }
 
-        double heapPercent = heapMax > 0L ? heapUsed * 100.0 / heapMax : -1.0;
-        double systemPercent = systemTotal > 0L && systemUsed >= 0L ? systemUsed * 100.0 / systemTotal : -1.0;
-
-        checkPressure(heapPercent, systemPercent);
-
         String heapUsedDelta = formatDelta(heapUsed, previousHeapUsed);
         String oldGenUsedDelta = formatDelta(oldGenUsed, previousOldGenUsed);
         String gcCountDelta = previousGcCount < 0L ? "n/a" : Long.toString(gcCount - previousGcCount);
-        String gcMillisDelta = previousGcMillis < 0L ? "n/a" : Long.toString(gcMillis - previousGcMillis) + "ms";
+        String gcMillisDelta = previousGcMillis < 0L ? "n/a" : Long.toString(gcMillis - previousGcMillis);
         previousHeapUsed = heapUsed;
         previousOldGenUsed = oldGenUsed;
         previousGcCount = gcCount;
         previousGcMillis = gcMillis;
 
+        latestSnapshot = new MemorySnapshot(
+                heapUsed, heapCommitted, heapMax, nonHeapUsed, nonHeapCommitted,
+                directUsed, directCapacity, directCount, mappedUsed, mappedCapacity, mappedCount,
+                processMemory.workingSetBytes(), processMemory.privateWorkingSetBytes(),
+                processMemory.privateBytes(), processMemory.virtualBytes(), processVirtualCommitted,
+                systemUsed, systemTotal, systemAvailable, processMemory.systemCommittedBytes(),
+                processMemory.systemCommitLimitBytes(), processMemory.systemCacheBytes(),
+                processMemory.systemPagedPoolBytes(), processMemory.systemNonPagedPoolBytes(),
+                processMemory.source(), systemMemorySource, nativeMemory.status(),
+                nativeMemory.reserved(), nativeMemory.committed(), nativeMemory.topCategories(), nativeMemory.note());
+
+        ThreadMXBean threads = ManagementFactory.getThreadMXBean();
         return "heapUsed=" + formatBytes(heapUsed)
                 + " heapUsedDelta=" + heapUsedDelta
                 + " oldGenUsed=" + formatBytes(oldGenUsed)
@@ -176,12 +199,22 @@ public final class AiMemoryTelemetry {
                 + " mappedUsed=" + formatBytes(mappedUsed)
                 + " mappedCapacity=" + formatBytes(mappedCapacity)
                 + " mappedBuffers=" + mappedCount
-                + " processWorkingSet=" + formatBytes(processWorkingSet)
-                + " processWorkingSetSource=" + processMemorySource
+                + " javaWorkingSet=" + formatBytes(processMemory.workingSetBytes())
+                + " javaPrivateWorkingSet=" + formatBytes(processMemory.privateWorkingSetBytes())
+                + " javaPrivateBytes=" + formatBytes(processMemory.privateBytes())
+                + " javaVirtualBytes=" + formatBytes(processMemory.virtualBytes())
                 + " processVirtualCommitted=" + formatBytes(processVirtualCommitted)
+                + " processMemorySource=" + processMemory.source()
                 + " systemUsed=" + formatBytes(systemUsed)
-                + " systemFree=" + formatBytes(systemFree)
+                + " systemAvailable=" + formatBytes(systemAvailable)
+                + " systemFreePages=" + formatBytes(systemFreePages)
                 + " systemTotal=" + formatBytes(systemTotal)
+                + " systemCommitted=" + formatBytes(processMemory.systemCommittedBytes())
+                + " systemCommitLimit=" + formatBytes(processMemory.systemCommitLimitBytes())
+                + " systemCache=" + formatBytes(processMemory.systemCacheBytes())
+                + " systemPagedPool=" + formatBytes(processMemory.systemPagedPoolBytes())
+                + " systemNonPagedPool=" + formatBytes(processMemory.systemNonPagedPoolBytes())
+                + " systemMemorySource=" + systemMemorySource
                 + " systemPct=" + formatPercent(systemPercent)
                 + " processCpuPct=" + formatPercent(processCpu < 0.0 ? -1.0 : processCpu * 100.0)
                 + " systemCpuPct=" + formatPercent(systemCpu < 0.0 ? -1.0 : systemCpu * 100.0)
@@ -190,109 +223,62 @@ public final class AiMemoryTelemetry {
                 + " peakThreads=" + threads.getPeakThreadCount()
                 + " gcTotalCount=" + gcCount
                 + " gcTotalTimeMs=" + gcMillis
-                + " gcSinceSample=" + gcCountDelta + "/" + gcMillisDelta
+                + " gcSinceSample=" + gcCountDelta + "/" + gcMillisDelta + "ms"
                 + " gcPools={" + gc + "}"
+                + " nmtStatus=" + nativeMemory.status()
+                + " nmtMode=" + nativeMemory.note()
+                + " nmtReserved=" + nativeMemory.reserved()
+                + " nmtCommitted=" + nativeMemory.committed()
+                + " nmtTop={" + nativeMemory.topCategories() + "}"
                 + " memoryPools={" + pools + "}";
     }
 
+    private static void reportNativeMemoryStatus() {
+        if (nmtStatusLogged || "not-checked".equals(nativeMemory.status())) return;
+        nmtStatusLogged = true;
+        if ("disabled".equals(nativeMemory.status())) {
+            AiLogClient.addCustomLocal("INFO", "NMT-STATUS",
+                    "Native Memory Tracking is disabled. It cannot be enabled after JVM startup. "
+                            + "For a diagnostic run, add -XX:NativeMemoryTracking=summary to TLauncher JVM arguments and restart. "
+                            + "Oracle documents approximately 5-10% overhead; NMT does not cover third-party native/JNI allocations.");
+        } else if ("jcmd-unavailable".equals(nativeMemory.status())) {
+            AiLogClient.addCustomLocal("INFO", "NMT-STATUS",
+                    "jcmd was not found in the active runtime. Native Memory Tracking data is unavailable; "
+                            + "use a full JDK 17 runtime containing jcmd and restart with -XX:NativeMemoryTracking=summary.");
+        } else if (!"enabled".equals(nativeMemory.status())) {
+            AiLogClient.addCustomLocal("WARN", "NMT-STATUS",
+                    "Native Memory Tracking query status=" + nativeMemory.status() + "; " + nativeMemory.note());
+        } else {
+            AiLogClient.addCustomLocal("INFO", "NMT-STATUS",
+                    "Native Memory Tracking enabled; total committed=" + nativeMemory.committed()
+                            + "; categories={" + nativeMemory.topCategories() + "}.");
+        }
+    }
+
     private static void checkPressure(double heapPercent, double systemPercent) {
-        if (heapPercent >= 90.0 && !heapPressureWarning) {
-            heapPressureWarning = true;
+        if (heapPercent >= 90.0) {
             AiLogClient.addCustomLocal("WARN", "MEMORY-PRESSURE",
                     "JVM heap reached " + formatPercent(heapPercent) + " of its maximum.");
-        } else if (heapPercent >= 0.0 && heapPercent < 85.0) {
-            heapPressureWarning = false;
         }
-
-        if (systemPercent >= 90.0 && !systemPressureWarning) {
-            systemPressureWarning = true;
+        if (systemPercent >= 90.0) {
             AiLogClient.addCustomLocal("WARN", "MEMORY-PRESSURE",
-                    "System RAM reached " + formatPercent(systemPercent) + " usage.");
-        } else if (systemPercent >= 0.0 && systemPercent < 85.0) {
-            systemPressureWarning = false;
+                    "Windows in-use system RAM reached " + formatPercent(systemPercent) + ".");
         }
     }
 
-    private static void refreshProcessWorkingSet() {
-        long now = System.nanoTime();
-        if (lastProcessMemoryRefreshNanos != 0L
-                && now - lastProcessMemoryRefreshNanos < PROCESS_MEMORY_REFRESH_NANOS) return;
-        lastProcessMemoryRefreshNanos = now;
-
-        String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        if (osName.contains("win")) {
-            long value = readWindowsWorkingSet();
-            if (value >= 0L) {
-                processWorkingSet = value;
-                processMemorySource = "tasklist";
-            }
-            return;
-        }
-
-        Path procStatus = Path.of("/proc/self/status");
-        if (Files.isRegularFile(procStatus)) {
-            try {
-                for (String line : Files.readAllLines(procStatus, StandardCharsets.US_ASCII)) {
-                    if (!line.startsWith("VmRSS:")) continue;
-                    String digits = line.replaceAll("[^0-9]", "").trim();
-                    if (!digits.isEmpty()) {
-                        processWorkingSet = Long.parseLong(digits) * 1024L;
-                        processMemorySource = "/proc/self/status";
-                        return;
-                    }
-                }
-            } catch (Exception ignored) {
-                // Fall through to the portable process query below.
+    private static String safeMemoryArguments() {
+        List<String> safe = new java.util.ArrayList<>();
+        for (String argument : ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+            if (argument.startsWith("-Xms") || argument.startsWith("-Xmx")
+                    || argument.startsWith("-XX:MaxDirectMemorySize=")
+                    || argument.startsWith("-XX:NativeMemoryTracking=")
+                    || argument.equals("-XX:+DisableExplicitGC")
+                    || argument.equals("-XX:-DisableExplicitGC")) {
+                safe.add(argument);
             }
         }
-
-        long value = readPsWorkingSet();
-        if (value >= 0L) {
-            processWorkingSet = value;
-            processMemorySource = "ps";
-        }
-    }
-
-    private static long readWindowsWorkingSet() {
-        long pid = ProcessHandle.current().pid();
-        Process process = null;
-        try {
-            process = new ProcessBuilder("tasklist.exe", "/FI", "PID eq " + pid, "/FO", "CSV", "/NH")
-                    .redirectErrorStream(true).start();
-            if (!process.waitFor(1200L, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                return -1L;
-            }
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-            for (String line : output.split("\\R")) {
-                if (!line.contains("\"" + pid + "\"")) continue;
-                Matcher matcher = WINDOWS_MEMORY_FIELD.matcher(line);
-                if (!matcher.find()) continue;
-                String digits = matcher.group(1).replaceAll("[^0-9]", "");
-                if (!digits.isEmpty()) return Long.parseLong(digits) * 1024L;
-            }
-        } catch (Exception ignored) {
-            if (process != null) process.destroyForcibly();
-        }
-        return -1L;
-    }
-
-    private static long readPsWorkingSet() {
-        Process process = null;
-        try {
-            process = new ProcessBuilder("ps", "-o", "rss=", "-p", Long.toString(ProcessHandle.current().pid()))
-                    .redirectErrorStream(true).start();
-            if (!process.waitFor(1000L, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                return -1L;
-            }
-            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-            String digits = output.replaceAll("[^0-9]", "");
-            return digits.isEmpty() ? -1L : Long.parseLong(digits) * 1024L;
-        } catch (Exception ignored) {
-            if (process != null) process.destroyForcibly();
-            return -1L;
-        }
+        return safe.isEmpty() ? "No explicit heap/native-memory flags found in RuntimeMXBean input arguments."
+                : String.join(" ", safe);
     }
 
     private static String formatBytes(long bytes) {
@@ -322,5 +308,25 @@ public final class AiMemoryTelemetry {
 
     private static String safeName(String value) {
         return value == null ? "unknown" : value.replaceAll("[^A-Za-z0-9_-]", "_");
+    }
+
+    public record MemorySnapshot(
+            long heapUsedBytes, long heapCommittedBytes, long heapMaxBytes,
+            long nonHeapUsedBytes, long nonHeapCommittedBytes,
+            long directBufferBytes, long directBufferCapacityBytes, long directBufferCount,
+            long mappedBufferBytes, long mappedBufferCapacityBytes, long mappedBufferCount,
+            long processWorkingSetBytes, long processPrivateWorkingSetBytes,
+            long processPrivateBytes, long processVirtualBytes, long processVirtualCommittedBytes,
+            long systemUsedBytes, long systemTotalBytes, long systemAvailableBytes,
+            long systemCommittedBytes, long systemCommitLimitBytes, long systemCacheBytes,
+            long systemPagedPoolBytes, long systemNonPagedPoolBytes,
+            String processMemorySource, String systemMemorySource,
+            String nativeMemoryStatus, String nativeMemoryReserved, String nativeMemoryCommitted,
+            String nativeMemoryTopCategories, String nativeMemoryNote) {
+        public static MemorySnapshot empty() {
+            return new MemorySnapshot(-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,
+                    -1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,-1L,
+                    "not-sampled","not-sampled","not-checked","n/a","n/a","n/a","not queried");
+        }
     }
 }

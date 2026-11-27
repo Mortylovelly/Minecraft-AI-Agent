@@ -591,9 +591,28 @@ public final class AiAgentService {
         result.addProperty("server_tick_ms",snapshot.serverTickMs());
         result.addProperty("gpu_load_percent",snapshot.gpuLoad());
         result.addProperty("cpu_load_percent",snapshot.cpuLoad());
-        result.addProperty("ram_used_bytes",snapshot.usedMemory());
-        result.addProperty("ram_total_bytes",snapshot.totalMemory());
-        result.addProperty("ram_used_percent",snapshot.totalMemory()<=0?-1.0:snapshot.usedMemory()*100.0/snapshot.totalMemory());
+        result.addProperty("system_ram_used_bytes",snapshot.systemUsedMemory());
+        result.addProperty("system_ram_total_bytes",snapshot.systemTotalMemory());
+        result.addProperty("system_ram_used_percent",snapshot.systemTotalMemory()<=0||snapshot.systemUsedMemory()<0?-1.0:snapshot.systemUsedMemory()*100.0/snapshot.systemTotalMemory());
+        result.addProperty("java_working_set_bytes",snapshot.processWorkingSet());
+        result.addProperty("java_private_working_set_bytes",snapshot.processPrivateWorkingSet());
+        result.addProperty("java_private_bytes",snapshot.processPrivateBytes());
+        result.addProperty("java_virtual_bytes",snapshot.processVirtualBytes());
+        result.addProperty("java_heap_used_bytes",snapshot.heapUsed());
+        result.addProperty("java_heap_max_bytes",snapshot.heapMax());
+        result.addProperty("java_non_heap_used_bytes",snapshot.nonHeapUsed());
+        result.addProperty("java_direct_buffer_bytes",snapshot.directBufferBytes());
+        result.addProperty("java_mapped_buffer_bytes",snapshot.mappedBufferBytes());
+        result.addProperty("system_available_bytes",snapshot.systemAvailableBytes());
+        result.addProperty("system_committed_bytes",snapshot.systemCommittedBytes());
+        result.addProperty("system_commit_limit_bytes",snapshot.systemCommitLimitBytes());
+        result.addProperty("system_cache_bytes",snapshot.systemCacheBytes());
+        result.addProperty("system_paged_pool_bytes",snapshot.systemPagedPoolBytes());
+        result.addProperty("system_non_paged_pool_bytes",snapshot.systemNonPagedPoolBytes());
+        result.addProperty("native_memory_tracking_status",snapshot.nativeMemoryStatus());
+        result.addProperty("native_memory_reserved",snapshot.nativeMemoryReserved());
+        result.addProperty("native_memory_committed",snapshot.nativeMemoryCommitted());
+        result.addProperty("native_memory_top_categories",snapshot.nativeMemoryTopCategories());
         result.addProperty("framebuffer_width",snapshot.resolutionWidth());
         result.addProperty("framebuffer_height",snapshot.resolutionHeight());
         result.addProperty("diagnostics_hud_enabled",AiDiagnostics.isEnabled());
@@ -613,7 +632,7 @@ public final class AiAgentService {
         result.addProperty("missing_value",-1);
         result.addProperty("gpu_note",snapshot.gpuLoad()<0?"NVIDIA nvidia-smi is unavailable; GPU percentage is unknown.":"GPU utilization reported by local NVIDIA nvidia-smi.");
         result.addProperty("server_note",snapshot.serverTps()<0?"Server tick telemetry has not arrived; client and server need compatible diagnostics support.":"Server TPS is measured from intervals between the starts of consecutive server ticks.");
-        result.addProperty("memory_note","CPU and RAM values describe the operating system, not only the Minecraft Java process.");
+        result.addProperty("memory_note","system_ram_* is physical RAM in use (Windows total minus AvailableBytes); java_working_set_bytes includes all resident process pages; java_private_working_set_bytes is the process-private resident set closest to Task Manager's Memory column; java_private_bytes is private commit; java_heap_* is the Java object heap. NMT is optional and must be enabled before JVM startup.");
         return result;
     }
 
@@ -1720,7 +1739,7 @@ public final class AiAgentService {
                 intPropertyOptional("limit", "Maximum matching lines to return, 1..40; defaults to 25."),
                 intPropertyOptional("offset", "Skip this many newest matching lines to page backward through the retained archive.")
         )));
-        tools.add(function("get_agent_diagnostics", "Read live client performance telemetry and all four HUD graph histories: FPS, TPS, GPU and CPU. Includes ping, server tick time, RAM, framebuffer resolution, log-stream state and warning/error counters. Histories contain recent samples ordered oldest to newest; unavailable values are -1.", objectProperties()));
+        tools.add(function("get_agent_diagnostics", "Read live client performance telemetry and all HUD graph histories: FPS, TPS, GPU, CPU and system RAM. Memory fields separately report system in-use/available/commit/cache, Java process working set/private working set/private bytes/virtual bytes, Java heap/non-heap/buffers, and optional Native Memory Tracking categories. Histories contain recent samples ordered oldest to newest; unavailable numeric values are -1.", objectProperties()));
         tools.add(function("remember_memory", "Remember a useful durable fact automatically when it will help in future turns: preferences, named locations, coordinates, build styles or other stable facts. Do not store trivial chat.", objectProperties(property("text", "string", "Durable fact to remember.", true))));
         tools.add(function("forget_memory", "Forget a stored durable memory.", objectProperties(property("text", "string", "Memory text to remove.", true))));
         tools.add(function("run_minecraft_command", "Run a normal in-game Minecraft command for supported gameplay actions when no specialized tool is enough. Do not use admin/server-control commands such as op, ban, stop or whitelist.", objectProperties(property("command", "string", "Minecraft command without or with a leading slash.", true))));

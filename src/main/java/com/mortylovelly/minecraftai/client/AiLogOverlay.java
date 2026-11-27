@@ -543,13 +543,21 @@ public final class AiLogOverlay {
         context.drawTextWithShadow(renderer,Text.literal("AVG ON"),x+285,row2,0xFF91DDA5);
 
         int row3=top+35;
-        int resolutionWidth=data.resolutionWidth(),resolutionHeight=data.resolutionHeight();
-        drawMetric(context,renderer,"RES",resolutionWidth>0&&resolutionHeight>0?resolutionWidth+"x"+resolutionHeight:"—",x+10,row3,0xFFE0E6ED);
-        drawMetric(context,renderer,"GPU",data.gpuLoad()<0?"—":Math.round(data.gpuLoad())+"%",x+112,row3,percentColor(data.gpuLoad()));
-        drawMetric(context,renderer,"CPU",data.cpuLoad()<0?"—":Math.round(data.cpuLoad())+"%",x+190,row3,percentColor(data.cpuLoad()));
-        String ram=data.totalMemory()<=0?"—":String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.usedMemory()/1073741824.0,data.totalMemory()/1073741824.0);
-        float ramPercent=data.totalMemory()<=0?-1.0F:data.usedMemory()*100.0F/data.totalMemory();
-        drawMetric(context,renderer,"RAM",ram,x+265,row3,percentColor(ramPercent));
+        String javaMemory=data.processPrivateWorkingSet()>0
+                ?String.format(java.util.Locale.ROOT,"%.1fG",data.processPrivateWorkingSet()/1073741824.0)
+                :data.processWorkingSet()>0
+                    ?String.format(java.util.Locale.ROOT,"%.1fG",data.processWorkingSet()/1073741824.0):"—";
+        long javaMemoryForColor=data.processPrivateWorkingSet()>0?data.processPrivateWorkingSet():data.processWorkingSet();
+        float javaMemoryPercent=data.systemTotalMemory()>0&&javaMemoryForColor>0
+                ?javaMemoryForColor*100.0F/data.systemTotalMemory():-1.0F;
+        drawMetric(context,renderer,"JAVA",javaMemory,x+10,row3,percentColor(javaMemoryPercent));
+        String heap=data.heapMax()>0&&data.heapUsed()>=0
+                ?String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.heapUsed()/1073741824.0,data.heapMax()/1073741824.0):"—";
+        float heapPercent=data.heapMax()>0&&data.heapUsed()>=0?data.heapUsed()*100.0F/data.heapMax():-1.0F;
+        drawMetric(context,renderer,"HEAP",heap,x+125,row3,percentColor(heapPercent));
+        String ram=data.systemTotalMemory()<=0?"—":String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.systemUsedMemory()/1073741824.0,data.systemTotalMemory()/1073741824.0);
+        float ramPercent=data.systemTotalMemory()<=0?-1.0F:data.systemUsedMemory()*100.0F/data.systemTotalMemory();
+        drawMetric(context,renderer,"SYS",ram,x+255,row3,percentColor(ramPercent));
 
         int row4=top+49;
         if(client.player!=null){
@@ -569,7 +577,7 @@ public final class AiLogOverlay {
         drawHistoryChart(context,renderer,x+14+chartWidth,firstChartTop,chartWidth,42,"TPS",data.tpsHistory(),"TPS");
         drawHistoryChart(context,renderer,x+8,secondChartTop,chartWidth,42,"GPU",data.gpuHistory(),"PERCENT");
         drawHistoryChart(context,renderer,x+14+chartWidth,secondChartTop,chartWidth,42,"CPU",data.cpuHistory(),"PERCENT");
-        drawHistoryChart(context,renderer,x+8,top+156,BASE_WIDTH-16,42,"RAM",data.ramHistory(),"PERCENT");
+        drawHistoryChart(context,renderer,x+8,top+156,BASE_WIDTH-16,42,"SYSTEM RAM (IN USE)",data.ramHistory(),"PERCENT");
     }
 
     private static void drawMetric(DrawContext context,TextRenderer renderer,String label,String value,
