@@ -280,6 +280,26 @@ public final class AiAllocationProfiler {
         }
     }
 
+    private static void acceptRetainedObject(RecordedEvent event) {
+        OLD_OBJECT_EVENTS.increment();
+        try {
+            String owner = resolveOwner(event.getStackTrace());
+            long ageSeconds = Math.max(0L, event.getDuration("objectAge").toSeconds());
+            long lastHeap = event.getLong("lastKnownHeapUsage");
+            String objectPath = oneLine(String.valueOf(event.getValue("object")), 380);
+            String root = oneLine(String.valueOf(event.getValue("root")), 180);
+            RETAINED_CANDIDATES.addLast("mod=" + owner
+                    + " age=" + ageSeconds + "s"
+                    + " lastHeap=" + formatBytes(lastHeap)
+                    + " objectPath={" + objectPath + "}"
+                    + " gcRoot={" + root + "}");
+            while (RETAINED_CANDIDATES.size() > MAX_RETAINED_CANDIDATES) RETAINED_CANDIDATES.pollFirst();
+        } catch (Throwable error) {
+            OLD_OBJECT_PARSE_FAILURES.increment();
+            lastOldObjectParseFailure = error.getClass().getSimpleName() + ": " + safe(error.getMessage());
+        }
+    }
+
     private static void acceptThreadStatistics(RecordedEvent event) {
         THREAD_STATISTICS_EVENTS.increment();
         lastJfrThreadStatisticsNanos = System.nanoTime();
