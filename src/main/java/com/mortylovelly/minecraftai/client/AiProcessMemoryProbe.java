@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.Base64;
 
 /**
  * Reads process and OS memory counters independently from Java heap telemetry.
@@ -28,6 +29,10 @@ public final class AiProcessMemoryProbe {
 
     private static Snapshot readWindows() {
         long pid = ProcessHandle.current().pid();
+
+        // Avoid WMI/PerfProc counters: they are optional on Windows and were failing
+        // with a localized WQL filter error on the user's machine. Use documented
+        // Windows GlobalMemoryStatusEx plus the .NET process API instead.
         String nativeMemoryType = "using System;using System.Runtime.InteropServices;"
                 + "public class AiAgentMemoryStatus{"
                 + "[StructLayout(LayoutKind.Sequential)]public class MEMORYSTATUSEX{"
@@ -35,38 +40,34 @@ public final class AiProcessMemoryProbe {
                 + "public uint dwMemoryLoad;public ulong ullTotalPhys;public ulong ullAvailPhys;"
                 + "public ulong ullTotalPageFile;public ulong ullAvailPageFile;public ulong ullTotalVirtual;"
                 + "public ulong ullAvailVirtual;public ulong ullAvailExtendedVirtual;}"
-                + "[DllImport(\"kernel32.dll\",SetLastError=true)]"
+                + "[DllImport(\\"kernel32.dll\\",SetLastError=true)]"
                 + "public static extern bool GlobalMemoryStatusEx([In,Out] MEMORYSTATUSEX lpBuffer);}";
-        String script = "$targetPid = " + pid + "; "
-                + "$p = Get-CimInstance -ClassName Win32_Process -Filter \"ProcessId = $targetPid\" -ErrorAction Stop | Select-Object -First 1; "
-                + "if ($null -eq $p) { exit 3 }; "
-                + "$perf = $null; $m = $null; "
-                + "try { $perf = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfProc_Process "
-                + "-Filter \"IDProcess = $targetPid\" -ErrorAction Stop | Select-Object -First 1 } catch { }; "
-                + "try { $m = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop } catch { }; "
+        String script = "$ErrorActionPreference='Stop'; "
+                + "$ProgressPreference='SilentlyContinue'; "
+                + "[Console]::OutputEncoding=[System.Text.Encoding]::ASCII; "
                 + "$nativeType = '" + nativeMemoryType + "'; "
                 + "Add-Type -TypeDefinition $nativeType -ErrorAction Stop; "
+                + "$p = [System.Diagnostics.Process]::GetProcessById(" + pid + "); "
                 + "$mem = New-Object -TypeName 'AiAgentMemoryStatus+MEMORYSTATUSEX'; "
-                + "if (-not [AiAgentMemoryStatus]::GlobalMemoryStatusEx($mem)) { exit 4 }; "
-                + "$working = if ($null -ne $perf) { [long]$perf.WorkingSet } else { [long]$p.WorkingSetSize }; "
-                + "$privateWorking = if ($null -ne $perf) { [long]$perf.WorkingSetPrivate } else { -1L }; "
-                + "$privateBytes = if ($null -ne $perf) { [long]$perf.PrivateBytes } else { [long]$p.PrivatePageCount }; "
-                + "$virtual = if ($null -ne $perf) { [long]$perf.VirtualBytes } else { [long]$p.VirtualSize }; "
-                + "$committed = if ($null -ne $m) { [long]$m.CommittedBytes } else { -1L }; "
-                + "$limit = if ($null -ne $m) { [long]$m.CommitLimit } else { -1L }; "
-                + "$cache = if ($null -ne $m) { [long]$m.CacheBytes } else { -1L }; "
-                + "$paged = if ($null -ne $m) { [long]$m.PoolPagedBytes } else { -1L }; "
-                + "$nonpaged = if ($null -ne $m) { [long]$m.PoolNonpagedBytes } else { -1L }; "
-                + "$processSource = if ($null -ne $perf) { 'perf-process' } else { 'win32-process-fallback' }; "
-                + "$systemSource = if ($null -ne $m) { 'perf-system' } else { 'globalmemory-only' }; "
+                + "if (-not [AiAgentMemoryStatus]::GlobalMemoryStatusEx($mem)) { throw 'GlobalMemoryStatusEx failed' }; "
+                + "$working = [long]$p.WorkingSet64; "
+                + "$privateWorking = -1L; "
+                + "$privateBytes = [long]$p.PrivateMemorySize64; "
+                + "$virtual = [long]$p.VirtualMemorySize64; "
+                + "$committed = [long]($mem.ullTotalPageFile - $mem.ullAvailPageFile); "
+                + "$limit = [long]$mem.ullTotalPageFile; "
+                + "$cache = -1L; $paged = -1L; $nonpaged = -1L; "
+                + "$available = [long]$mem.ullAvailPhys; "
                 + "[Console]::WriteLine(('{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}' -f "
                 + "$working,$privateWorking,$privateBytes,$virtual,$committed,$limit,$cache,"
-                + "$mem.ullAvailPhys,$paged,$nonpaged,($processSource + ';' + $systemSource)))";
+                + "$available,$paged,$nonpaged,'dotnet-process;GlobalMemoryStatusEx')); "
+                + "$p.Dispose()";
 
         Process process = null;
         try {
+            String encodedScript = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE));
             process = new ProcessBuilder("powershell.exe", "-NoLogo", "-NoProfile",
-                    "-NonInteractive", "-Command", script)
+                    "-NonInteractive", "-EncodedCommand", encodedScript)
                     .redirectErrorStream(true).start();
             if (!process.waitFor(6000L, TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
@@ -79,12 +80,14 @@ public final class AiProcessMemoryProbe {
 
             String line = lastNonEmptyLine(output);
             String[] fields = line.split("\\|", -1);
-            if (fields.length != 11) return readWindowsTaskListFallback("unexpected-powershell-output:" + compact(output));
+            if (fields.length != 11) {
+                return readWindowsTaskListFallback("unexpected-powershell-output:" + compact(output));
+            }
             long[] values = new long[10];
             for (int i = 0; i < values.length; i++) values[i] = parseLong(fields[i]);
             return new Snapshot(values[0], values[1], values[2], values[3],
                     values[4], values[5], values[6], values[7], values[8], values[9],
-                    "windows-globalmemorystatusex;" + fields[10]);
+                    "windows-native-api;" + fields[10]);
         } catch (Exception error) {
             if (process != null) process.destroyForcibly();
             return readWindowsTaskListFallback(error.getClass().getSimpleName() + ":" + compact(error.getMessage()));
