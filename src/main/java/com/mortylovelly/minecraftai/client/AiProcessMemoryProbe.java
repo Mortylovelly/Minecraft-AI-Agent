@@ -12,8 +12,8 @@ import java.util.Base64;
 /**
  * Reads process and OS memory counters independently from Java heap telemetry.
  * On Windows GlobalMemoryStatusEx supplies real available physical memory
- * (including reclaimable standby/cache pages); Win32_Process supplies a
- * fallback when the optional performance-counter WMI classes are unavailable.
+ * (including reclaimable standby/cache pages), while the .NET process API reads
+ * this Minecraft process directly. No WMI/PerfProc counters are required.
  */
 public final class AiProcessMemoryProbe {
     private static final Pattern TASKLIST_MEMORY = Pattern.compile(",\"([^\"]+)\"\\s*$");
