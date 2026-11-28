@@ -40,7 +40,7 @@ public final class AiProcessMemoryProbe {
                 + "public uint dwMemoryLoad;public ulong ullTotalPhys;public ulong ullAvailPhys;"
                 + "public ulong ullTotalPageFile;public ulong ullAvailPageFile;public ulong ullTotalVirtual;"
                 + "public ulong ullAvailVirtual;public ulong ullAvailExtendedVirtual;}"
-                + "[DllImport(\\"kernel32.dll\\",SetLastError=true)]"
+                + "[DllImport(\"kernel32.dll\",SetLastError=true)]"
                 + "public static extern bool GlobalMemoryStatusEx([In,Out] MEMORYSTATUSEX lpBuffer);}";
         String script = "$ErrorActionPreference='Stop'; "
                 + "$ProgressPreference='SilentlyContinue'; "
