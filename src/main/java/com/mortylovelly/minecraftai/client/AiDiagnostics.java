@@ -162,9 +162,11 @@ public final class AiDiagnostics {
     }
 
     private static float heapLoad(){
-        AiMemoryTelemetry.MemorySnapshot memory=AiMemoryTelemetry.snapshot();
-        return memory.heapMaxBytes()>0L&&memory.heapUsedBytes()>=0L
-                ?Math.min(100.0F,memory.heapUsedBytes()*100.0F/memory.heapMaxBytes()):-1.0F;
+        java.lang.management.MemoryUsage heap=ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        long maximum=heap.getMax()>0L?heap.getMax():Runtime.getRuntime().maxMemory();
+        long used=heap.getUsed();
+        return maximum>0L&&used>=0L
+                ?Math.min(100.0F,used*100.0F/maximum):-1.0F;
     }
 
     private static float validOrMissing(float value){
