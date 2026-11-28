@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class AiMemoryTelemetry {
     private static final long SAMPLE_INTERVAL_SECONDS = 3L;
-    private static final long PROCESS_MEMORY_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(10L);
+    private static final long PROCESS_MEMORY_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(5L);
     private static final long NATIVE_MEMORY_REFRESH_NANOS = TimeUnit.SECONDS.toNanos(60L);
 
     private static final ScheduledExecutorService MONITOR = Executors.newSingleThreadScheduledExecutor(task -> {
