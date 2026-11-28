@@ -21,6 +21,7 @@ public final class AiDiagnostics {
     private static final float[] GPU_HISTORY=new float[HISTORY_SIZE];
     private static final float[] CPU_HISTORY=new float[HISTORY_SIZE];
     private static final float[] RAM_HISTORY=new float[HISTORY_SIZE];
+    private static final float[] HEAP_HISTORY=new float[HISTORY_SIZE];
     private static final ScheduledExecutorService SYSTEM_MONITOR=Executors.newSingleThreadScheduledExecutor(task->{
         Thread thread=new Thread(task,"Minecraft AI Agent diagnostics");
         thread.setDaemon(true);
@@ -47,6 +48,7 @@ public final class AiDiagnostics {
     private static int gpuHistoryCount,gpuHistoryNext;
     private static int cpuHistoryCount,cpuHistoryNext;
     private static int ramHistoryCount,ramHistoryNext;
+    private static int heapHistoryCount,heapHistoryNext;
 
     private AiDiagnostics(){}
 
@@ -76,11 +78,13 @@ public final class AiDiagnostics {
         gpuHistoryCount=0;gpuHistoryNext=0;
         cpuHistoryCount=0;cpuHistoryNext=0;
         ramHistoryCount=0;ramHistoryNext=0;
+        heapHistoryCount=0;heapHistoryNext=0;
         java.util.Arrays.fill(FPS_HISTORY,0.0F);
         java.util.Arrays.fill(TPS_HISTORY,-1.0F);
         java.util.Arrays.fill(GPU_HISTORY,-1.0F);
         java.util.Arrays.fill(CPU_HISTORY,-1.0F);
         java.util.Arrays.fill(RAM_HISTORY,-1.0F);
+        java.util.Arrays.fill(HEAP_HISTORY,-1.0F);
     }
 
     public static synchronized void onFrame(MinecraftClient client){
@@ -109,6 +113,7 @@ public final class AiDiagnostics {
             appendGpu(gpuLoad);
             appendCpu(cpuLoad);
             appendRam(systemRamLoad());
+            appendHeap(heapLoad());
             historySampleNanos=now;
         }
     }
@@ -144,11 +149,22 @@ public final class AiDiagnostics {
         ramHistoryNext=(ramHistoryNext+1)%HISTORY_SIZE;
         ramHistoryCount=Math.min(HISTORY_SIZE,ramHistoryCount+1);
     }
+    private static void appendHeap(float value){
+        HEAP_HISTORY[heapHistoryNext]=validOrMissing(value);
+        heapHistoryNext=(heapHistoryNext+1)%HISTORY_SIZE;
+        heapHistoryCount=Math.min(HISTORY_SIZE,heapHistoryCount+1);
+    }
 
     private static float systemRamLoad(){
         AiMemoryTelemetry.MemorySnapshot memory=AiMemoryTelemetry.snapshot();
         return memory.systemTotalBytes()>0L&&memory.systemUsedBytes()>=0L
                 ? Math.min(100.0F,memory.systemUsedBytes()*100.0F/memory.systemTotalBytes()) : -1.0F;
+    }
+
+    private static float heapLoad(){
+        AiMemoryTelemetry.MemorySnapshot memory=AiMemoryTelemetry.snapshot();
+        return memory.heapMaxBytes()>0L&&memory.heapUsedBytes()>=0L
+                ?Math.min(100.0F,memory.heapUsedBytes()*100.0F/memory.heapMaxBytes()):-1.0F;
     }
 
     private static float validOrMissing(float value){
@@ -193,7 +209,8 @@ public final class AiDiagnostics {
                 ordered(TPS_HISTORY,tpsHistoryCount,tpsHistoryNext,-1.0F),
                 ordered(GPU_HISTORY,gpuHistoryCount,gpuHistoryNext,-1.0F),
                 ordered(CPU_HISTORY,cpuHistoryCount,cpuHistoryNext,-1.0F),
-                ordered(RAM_HISTORY,ramHistoryCount,ramHistoryNext,-1.0F));
+                ordered(RAM_HISTORY,ramHistoryCount,ramHistoryNext,-1.0F),
+                ordered(HEAP_HISTORY,heapHistoryCount,heapHistoryNext,-1.0F));
     }
 
     private static float[] ordered(float[] source,int count,int next,float emptyValue){
@@ -254,5 +271,5 @@ public final class AiDiagnostics {
                            String nativeMemoryCommitted,String nativeMemoryTopCategories,
                            int resolutionWidth,int resolutionHeight,
                            float[] fpsHistory,float[] tpsHistory,float[] gpuHistory,float[] cpuHistory,
-                           float[] ramHistory){}
+                           float[] ramHistory,float[] heapHistory){}
 }
