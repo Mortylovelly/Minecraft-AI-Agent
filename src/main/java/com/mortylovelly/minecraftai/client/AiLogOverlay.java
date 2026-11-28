@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class AiLogOverlay {
-    private static final int BASE_WIDTH=360, BASE_HEIGHT=210, DIAGNOSTICS_HEIGHT=210, SETTINGS_HEIGHT=160, HEADER_HEIGHT=29;
+    private static final int BASE_WIDTH=360, BASE_HEIGHT=210, DIAGNOSTICS_HEIGHT=224, SETTINGS_HEIGHT=160, HEADER_HEIGHT=29;
     private static final int MAX_DISPLAY_LINES=500;
     private static final float MIN_PANEL_SCALE=0.25F, MAX_PANEL_SCALE=1.6F;
     private static boolean open, visible, settingsOpen, diagnosticsEnabled, dragging, resizing, pointerCaptured;
@@ -542,42 +542,57 @@ public final class AiLogOverlay {
         drawMetric(context,renderer,"MAX",data.maxFps()<=0?"—":Integer.toString(data.maxFps()),x+200,row2,fpsColor(data.maxFps()));
         context.drawTextWithShadow(renderer,Text.literal("AVG ON"),x+285,row2,0xFF91DDA5);
 
+        // Restore the original live indicators: resolution, GPU, CPU and total PC RAM.
         int row3=top+35;
-        String javaMemory=data.processPrivateWorkingSet()>0
-                ?String.format(java.util.Locale.ROOT,"%.1fG",data.processPrivateWorkingSet()/1073741824.0)
-                :data.processWorkingSet()>0
-                    ?String.format(java.util.Locale.ROOT,"%.1fG",data.processWorkingSet()/1073741824.0):"—";
-        long javaMemoryForColor=data.processPrivateWorkingSet()>0?data.processPrivateWorkingSet():data.processWorkingSet();
-        float javaMemoryPercent=data.systemTotalMemory()>0&&javaMemoryForColor>0
-                ?javaMemoryForColor*100.0F/data.systemTotalMemory():-1.0F;
-        drawMetric(context,renderer,"JAVA",javaMemory,x+10,row3,percentColor(javaMemoryPercent));
-        String heap=data.heapMax()>0&&data.heapUsed()>=0
-                ?String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.heapUsed()/1073741824.0,data.heapMax()/1073741824.0):"—";
-        float heapPercent=data.heapMax()>0&&data.heapUsed()>=0?data.heapUsed()*100.0F/data.heapMax():-1.0F;
-        drawMetric(context,renderer,"HEAP",heap,x+125,row3,percentColor(heapPercent));
-        String ram=data.systemTotalMemory()<=0?"—":String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.systemUsedMemory()/1073741824.0,data.systemTotalMemory()/1073741824.0);
-        float ramPercent=data.systemTotalMemory()<=0?-1.0F:data.systemUsedMemory()*100.0F/data.systemTotalMemory();
-        drawMetric(context,renderer,"SYS",ram,x+255,row3,percentColor(ramPercent));
+        int resolutionWidth=data.resolutionWidth(),resolutionHeight=data.resolutionHeight();
+        drawMetric(context,renderer,"RES",resolutionWidth>0&&resolutionHeight>0?resolutionWidth+"x"+resolutionHeight:"—",x+10,row3,0xFFE0E6ED);
+        drawMetric(context,renderer,"GPU",data.gpuLoad()<0?"—":Math.round(data.gpuLoad())+"%",x+112,row3,percentColor(data.gpuLoad()));
+        drawMetric(context,renderer,"CPU",data.cpuLoad()<0?"—":Math.round(data.cpuLoad())+"%",x+190,row3,percentColor(data.cpuLoad()));
+        String systemRam=data.systemTotalMemory()>0&&data.systemUsedMemory()>=0
+                ?String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.systemUsedMemory()/1073741824.0,data.systemTotalMemory()/1073741824.0)
+                :"—";
+        float systemRamPercent=data.systemTotalMemory()>0&&data.systemUsedMemory()>=0
+                ?data.systemUsedMemory()*100.0F/data.systemTotalMemory():-1.0F;
+        drawMetric(context,renderer,"RAM",systemRam,x+265,row3,percentColor(systemRamPercent));
 
+        // Minecraft-only memory readings: process resident set, Java heap/Xmx and JVM non-heap.
         int row4=top+49;
+        String processMemory=data.processWorkingSet()>0
+                ?String.format(java.util.Locale.ROOT,"%.1fG",data.processWorkingSet()/1073741824.0)
+                :"—";
+        drawMetric(context,renderer,"PROC",processMemory,x+10,row4,percentColor(
+                data.systemTotalMemory()>0&&data.processWorkingSet()>0
+                        ?data.processWorkingSet()*100.0F/data.systemTotalMemory():-1.0F));
+        String heap=data.heapMax()>0&&data.heapUsed()>=0
+                ?String.format(java.util.Locale.ROOT,"%.1f/%.1fG",data.heapUsed()/1073741824.0,data.heapMax()/1073741824.0)
+                :"—";
+        float heapPercent=data.heapMax()>0&&data.heapUsed()>=0
+                ?data.heapUsed()*100.0F/data.heapMax():-1.0F;
+        drawMetric(context,renderer,"HEAP",heap,x+112,row4,percentColor(heapPercent));
+        String nonHeap=data.nonHeapUsed()>=0
+                ?String.format(java.util.Locale.ROOT,"%.0fM",data.nonHeapUsed()/1048576.0)
+                :"—";
+        drawMetric(context,renderer,"NHEAP",nonHeap,x+255,row4,0xFFD4DCE5);
+
+        int row5=top+63;
         if(client.player!=null){
             String coordinates=String.format(java.util.Locale.ROOT,"%.1f  %.1f  %.1f",client.player.getX(),client.player.getY(),client.player.getZ());
-            context.drawTextWithShadow(renderer,Text.literal("XYZ"),x+10,row4,0xFFB9C4D0);
-            context.drawTextWithShadow(renderer,Text.literal(coordinates),x+34,row4,0xFFE4E9EF);
+            context.drawTextWithShadow(renderer,Text.literal("XYZ"),x+10,row5,0xFFB9C4D0);
+            context.drawTextWithShadow(renderer,Text.literal(coordinates),x+34,row5,0xFFE4E9EF);
         }
         if(client.world!=null){
             String dimension=client.world.getRegistryKey().getValue().getPath().toUpperCase(java.util.Locale.ROOT);
-            context.drawTextWithShadow(renderer,Text.literal("DIM"),x+265,row4,0xFFB9C4D0);
-            context.drawTextWithShadow(renderer,Text.literal(renderer.trimToWidth(dimension,BASE_WIDTH-305)),x+289,row4,0xFFD0D8E1);
+            context.drawTextWithShadow(renderer,Text.literal("DIM"),x+265,row5,0xFFB9C4D0);
+            context.drawTextWithShadow(renderer,Text.literal(renderer.trimToWidth(dimension,BASE_WIDTH-305)),x+289,row5,0xFFD0D8E1);
         }
 
         int chartWidth=(BASE_WIDTH-22)/2;
-        int firstChartTop=top+64,secondChartTop=top+110;
-        drawHistoryChart(context,renderer,x+8,firstChartTop,chartWidth,42,"FPS",data.fpsHistory(),"FPS");
-        drawHistoryChart(context,renderer,x+14+chartWidth,firstChartTop,chartWidth,42,"TPS",data.tpsHistory(),"TPS");
-        drawHistoryChart(context,renderer,x+8,secondChartTop,chartWidth,42,"GPU",data.gpuHistory(),"PERCENT");
-        drawHistoryChart(context,renderer,x+14+chartWidth,secondChartTop,chartWidth,42,"CPU",data.cpuHistory(),"PERCENT");
-        drawHistoryChart(context,renderer,x+8,top+156,BASE_WIDTH-16,42,"SYSTEM RAM (IN USE)",data.ramHistory(),"PERCENT");
+        int firstChartTop=top+78,secondChartTop=top+122;
+        drawHistoryChart(context,renderer,x+8,firstChartTop,chartWidth,40,"FPS",data.fpsHistory(),"FPS");
+        drawHistoryChart(context,renderer,x+14+chartWidth,firstChartTop,chartWidth,40,"TPS",data.tpsHistory(),"TPS");
+        drawHistoryChart(context,renderer,x+8,secondChartTop,chartWidth,40,"GPU",data.gpuHistory(),"PERCENT");
+        drawHistoryChart(context,renderer,x+14+chartWidth,secondChartTop,chartWidth,40,"CPU",data.cpuHistory(),"PERCENT");
+        drawHistoryChart(context,renderer,x+8,top+166,BASE_WIDTH-16,42,"MINECRAFT HEAP",data.heapHistory(),"PERCENT");
     }
 
     private static void drawMetric(DrawContext context,TextRenderer renderer,String label,String value,
